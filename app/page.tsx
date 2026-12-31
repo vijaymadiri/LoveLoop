@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { supabase as db } from '../lib/supabase';
 
 const EMOJI = ['❤️','😘','🥰','😍','😂','🥺'], STICKERS = ['🌹','💋','💞','🧸'];
+const Avatar = ({ name, on }: any) => <i className={'av' + (on ? ' on' : '')} aria-hidden>{name?.[0]?.toUpperCase() || '♥'}</i>;
 const LABEL: any = { keep: 'Keep', '24h': '24 hours', once: 'View once' };
 
 export default function App() {
@@ -64,6 +65,20 @@ function Home({ me }: { me: string }) {
     setChats((c || []).map(x => ({ id: x.id, other: p?.find(y => y.id === (x.a === me ? x.b : x.a)) })));
   }, [me]);
   useEffect(() => { load(); const t = setInterval(load, 20000); return () => clearInterval(t); }, [load]);
+  const [online, setOnline] = useState<any>({});
+  const rooms = chats.map(c => c.id + ':' + c.other?.id).sort().join();
+  useEffect(() => {
+    const list = rooms ? rooms.split(',').map(x => x.split(':')) : [];
+    const chs = list.map(([id, other]) => {
+      const ch: any = db.channel('online:' + id, { config: { presence: { key: me } } });
+      ch.on('presence', { event: 'sync' }, () => setOnline((o: any) => ({ ...o, [id]: !!ch.presenceState()[other] })))
+        .subscribe((st: string) => { if (st === 'SUBSCRIBED' && !document.hidden) ch.track({}); });
+      return ch;
+    });
+    const vis = () => chs.forEach(ch => document.hidden ? ch.untrack() : ch.track({}));
+    document.addEventListener('visibilitychange', vis);
+    return () => { document.removeEventListener('visibilitychange', vis); chs.forEach(ch => db.removeChannel(ch)); };
+  }, [rooms, me]);
   async function find(e: any) {
     e.preventDefault();
     const { data, error } = await db.rpc('join_code', { p_code: e.target.u.value });
@@ -72,12 +87,12 @@ function Home({ me }: { me: string }) {
   }
   return <div className={'shell' + (open ? ' chatting' : '')}>
     <nav><h1>LoveLoop</h1>
-      <p className="row">Your code: <strong>{code || '…'}</strong>
-        <button className="link" onClick={() => navigator.clipboard.writeText(code).then(() => setNote('Code copied'))}>Copy</button></p>
+      <div className="ticket"><small>Your love code</small><strong>{code || '…'}</strong>
+        <button className="link" disabled={!code} onClick={() => navigator.clipboard.writeText(code).then(() => setNote('Code copied'))}>Copy</button></div>
       <form onSubmit={find} className="row"><input name="u" aria-label="Partner code" placeholder="Enter their code" required /><button>Connect</button></form>
       <p role="status">{note}</p>
       {!chats.length && <p>No chats yet. Share your code or enter theirs.</p>}
-      {chats.map(c => <button key={c.id} className="person" aria-current={open?.id === c.id} onClick={() => setOpen(c)}>{c.other?.display_name} <small>@{c.other?.username}</small></button>)}
+      {chats.map(c => <button key={c.id} className="person" aria-current={open?.id === c.id} onClick={() => setOpen(c)}><Avatar name={c.other?.display_name} on={online[c.id]} /><span>{c.other?.display_name}<small>{online[c.id] ? 'Online' : 'Offline'}</small></span></button>)}
       <footer>
         <button className="link" onClick={() => db.auth.signOut()}>Log out</button>
         <button className="link" onClick={async () => {
@@ -87,11 +102,12 @@ function Home({ me }: { me: string }) {
         }}>Delete account</button>
       </footer>
     </nav>
-    {open ? <Chat key={open.id} me={me} chat={open} back={() => setOpen(null)} /> : <section className="center">Choose a chat</section>}
+    {open ? <Chat key={open.id} me={me} chat={open} on={online[open.id]} back={() => setOpen(null)} /> : <section className="center empty"><p><b>♥</b><br />Pick a chat, start a loop.</p></section>}
   </div>;
 }
 
-function Chat({ me, chat, back }: any) {
+function Chat({ me, chat, back, on }: any) {
+  const [tray, setTray] = useState(false);
   const [msgs, setMsgs] = useState<any[]>([]), [limit, setLimit] = useState(30), [text, setText] = useState('');
   const [mode, setMode] = useState('keep'), [note, setNote] = useState(''), [busy, setBusy] = useState(false), [blocked, setBlocked] = useState(false);
   const other = chat.other?.id;
@@ -116,7 +132,7 @@ function Chat({ me, chat, back }: any) {
   async function upload(e: any) {
     const file = e.target.files[0]; e.target.value = '';
     if (!file) return;
-    if (file.size > 4 * 1024 * 1024) return setNote('Images must be 4 MB or smaller.');
+    if (file.size > 4 * 1024 * 1024) return setNote('Images and GIFs must be 4 MB or smaller.');
     setBusy(true);
     const path = `${me}/${crypto.randomUUID()}`;
     const { error } = await db.storage.from('media').upload(path, file, { contentType: file.type });
@@ -124,7 +140,7 @@ function Chat({ me, chat, back }: any) {
     setBusy(false);
   }
   return <section className="chat">
-    <header><button className="link back" onClick={back}>Back</button><strong>{chat.other?.display_name}</strong>
+    <header><button className="link back" onClick={back}>Back</button><Avatar name={chat.other?.display_name} on={on} /><strong>{chat.other?.display_name}<small>{on ? 'Online' : 'Offline'}</small></strong>
       <button className="link" onClick={async () => {
         const { error } = blocked ? await db.from('blocks').delete().eq('blocked_id', other) : await db.from('blocks').insert({ blocked_id: other });
         error ? setNote(error.message) : setBlocked(!blocked);
@@ -141,15 +157,16 @@ function Chat({ me, chat, back }: any) {
       {msgs.map(m => <Bubble key={m.id} m={m} mine={m.sender_id === me} />)}
     </ol>
     <p role="status">{busy ? 'Uploading…' : note}</p>
-    <div className="row picks">
+    {tray && <div className="row picks">
       {EMOJI.map(x => <button key={x} className="link" onClick={() => setText(text + x)}>{x}</button>)}
       {STICKERS.map(x => <button key={x} className="sticker" aria-label={'Send sticker ' + x} onClick={() => send(x)}>{x}</button>)}
-    </div>
-    <form className="row" onSubmit={async e => { e.preventDefault(); if (await send(text)) setText(''); }}>
+    </div>}
+    <form className="composer" onSubmit={async e => { e.preventDefault(); if (await send(text)) setText(''); }}>
       <select aria-label="Keep message for" value={mode} onChange={e => setMode(e.target.value)}>{Object.keys(LABEL).map(k => <option key={k} value={k}>{LABEL[k]}</option>)}</select>
-      <label className="file">Photo<input type="file" accept="image/jpeg,image/png,image/webp" onChange={upload} disabled={busy} /></label>
+      <button type="button" className="link" aria-label="Emojis and stickers" aria-expanded={tray} onClick={() => setTray(!tray)}>☺</button>
+      <label className="file" title="Photo or GIF">＋<input aria-label="Photo or GIF" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={upload} disabled={busy} /></label>
       <input className="grow" aria-label="Message" value={text} maxLength={4000} onChange={e => setText(e.target.value)} placeholder="Message" />
-      <button>Send</button>
+      <button aria-label="Send">➤</button>
     </form>
   </section>;
 }
@@ -167,10 +184,11 @@ function Bubble({ m, mine }: any) {
       data?.[0] ? setShown({ body: data[0].body }) : setNote('No longer available');
     }
   }
+  useEffect(() => { if (m.message_type === 'image' && m.retention !== 'once') reveal(); }, [m.id]);
   return <li className={mine ? 'mine' : ''}>
-    {shown?.url ? <img src={shown.url} alt="Shared photo" /> : shown ? shown.body
+    {shown?.url ? <img src={shown.url} alt="Shared photo or GIF" /> : shown ? shown.body
       : m.retention === 'once' ? (m.viewed_at ? <em>Opened</em> : mine ? <em>View once, not opened yet</em> : <button onClick={reveal}>Open once</button>)
-      : m.message_type === 'image' ? <button onClick={reveal}>Show photo</button> : content?.body}
+      : m.message_type === 'image' ? <em>Loading…</em> : content?.body}
     <small>{note || `${mine ? 'You, ' : ''}${new Date(m.created_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}${m.retention === 'keep' ? '' : ', ' + LABEL[m.retention]}`}</small>
   </li>;
 }
